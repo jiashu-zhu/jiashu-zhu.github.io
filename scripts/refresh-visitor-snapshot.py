@@ -88,6 +88,8 @@ def refresh(root, get, now):
     previous_counts = country_counts(previous)
     if merged == previous_counts:
         return False
+    if sum(merged.values()) < previous["total"]:
+        raise ValueError("GoatCounter returned fewer views than the published total")
 
     sorted_counts = sorted(merged.items(), key=lambda item: (-item[1], item[0]))
     snapshot = {

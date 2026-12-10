@@ -1,5 +1,7 @@
 """Read GoatCounter statistics for the homepage path (/)."""
 import json
+import os
+from html import unescape
 import re
 import time
 from collections import Counter
@@ -26,7 +28,10 @@ def api_reader(site, token):
     opener = build_opener(NoRedirect())
 
     def get(endpoint, params):
-        req = Request(base + endpoint + "?" + urlencode(params),
+        url = base + endpoint
+        if params:
+            url += "?" + urlencode(params)
+        req = Request(url,
                       headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
                                "Content-Type": "application/json"})
         for attempt in range(3):
@@ -34,9 +39,27 @@ def api_reader(site, token):
                 with opener.open(req, timeout=20) as response:
                     return json.load(response)
             except HTTPError as error:
-                if error.code != 429 or attempt == 2:
-                    raise
-                time.sleep(5 * (attempt + 1))
+                if error.code == 429 and attempt < 2:
+                    time.sleep(5 * (attempt + 1))
+                    continue
+                mime = error.headers.get_content_type()
+                body = error.read(4096).decode("utf-8", errors="replace")
+                # GoatCounter sometimes returns JSON error objects as text/plain.
+                try:
+                    message = json.loads(body).get("error", "")
+                except (ValueError, AttributeError):
+                    title = re.search(r"<title[^>]*>([^<]*)</title>", body, re.I)
+                    message = unescape(title.group(1)) if title else ""
+                if not isinstance(message, str):
+                    message = ""
+                message = message.replace(token, "[redacted]")
+                message = re.sub(r"(?i)[a-z0-9_+-]+@[a-z0-9.-]+|[a-zA-Z0-9_-]{24,}",
+                                 "[redacted]", message)
+                message = " ".join(message.split())[:120]
+                detail = f" ({message})" if message else ""
+                raise RuntimeError(
+                    f"GET {base}{endpoint} returned HTTP {error.code}, {mime}{detail}"
+                ) from None
     return get
 
 
@@ -59,9 +82,8 @@ def collect_homepage_counts(get, start, now):
     end = now.astimezone(UTC).date()
     if start > end:
         raise ValueError("Historical cutoff date is after today")
-    zone_name = get("me", {})["user"]["settings"]["timezone"] or "UTC"
-    # GoatCounter serializes zgo.at/tz as COUNTRY.IANA (for example CN.Asia/Shanghai).
-    zone = ZoneInfo(zone_name.split(".", 1)[-1])
+    # Use the dashboard's date labels without requiring access to the user's profile.
+    zone = ZoneInfo(os.getenv("GOATCOUNTER_TIMEZONE", "Asia/Shanghai"))
     total_params = day_range(start, end, UTC)
     # Locations are stored in whole UTC days, but the server derives the date
     # labels from the token owner's time zone. Preserve the same UTC day labels.
