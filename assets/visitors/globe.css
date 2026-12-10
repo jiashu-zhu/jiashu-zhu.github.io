@@ -26,6 +26,7 @@
 .visitor-footer .visitor-heading { font-size: 1rem; margin: 0; line-height: 1.45; }
 .visitor-footer .visitor-count { color: #223d52; font-size: 1.8rem; font-variant-numeric: tabular-nums; line-height: 1.2; margin: 0.1rem 0 0.35rem; }
 .visitor-footer .visitor-count[data-message] { font-size: 0.95rem; }
+.visitor-as-of { display: block; margin-bottom: .35rem; color: #52616a; font-size: .8rem; }
 .visitor-breakdown { font-size: 0.88rem; }
 .visitor-breakdown summary { cursor: pointer; color: #344e63; }
 .visitor-footer .visitor-countries {

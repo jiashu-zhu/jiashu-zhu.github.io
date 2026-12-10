@@ -4,12 +4,18 @@
   if (!footer) return;
   const count = footer.querySelector(".visitor-count");
   count.textContent = "Loading…";
+  const asOf = document.createElement("small");
+  asOf.className = "visitor-as-of";
+  asOf.hidden = true;
+  count.insertAdjacentElement("afterend", asOf);
   const breakdown = footer.querySelector(".visitor-breakdown");
   const list = footer.querySelector(".visitor-countries");
   const canvas = footer.querySelector(".visitor-globe");
   const controls = footer.querySelector(".visitor-controls");
   const statsURL = new URL(document.currentScript.dataset.visitsEndpoint);
   const geographyURL = new URL("geography.json", document.currentScript.src);
+  const snapshotURL = new URL("snapshot.json", document.currentScript.src);
+  const cacheKey = "visitor-summary-v1";
   const number = new Intl.NumberFormat("en");
   const names = typeof Intl.DisplayNames === "function"
     ? new Intl.DisplayNames(["en"], { type: "region", fallback: "none" }) : null;
@@ -17,10 +23,20 @@
   let globe;
   let userRotated = false;
 
+  let live = false;
+  let snapshotTime = 0;
+
+  function validSummary(data) {
+    return data && Number.isSafeInteger(data.total) && data.total >= 0 && Array.isArray(data.countries);
+  }
+
+  function hideGlobe() {
+    footer.querySelector(".visitor-world").hidden = true;
+    footer.querySelector(".visitor-credit").hidden = true;
+    globe = null;
+  }
+
   function show(data) {
-    if (!Number.isSafeInteger(data?.total) || data.total < 0 || !Array.isArray(data.countries)) {
-      throw new TypeError("Page-view totals are unavailable.");
-    }
     const totals = new Map();
     for (const item of data.countries) {
       if (!item || !Number.isSafeInteger(item.views) || item.views <= 0) continue;
@@ -30,7 +46,7 @@
       const name = names ? names.of(code) : code;
       if (name) totals.set(code, (totals.get(code) || 0) + item.views);
     }
-    rows = [...totals].map(([code, views]) => ({code, name: names?.of(code) || code, views}));
+    rows = [...totals].map(([code, views]) => ({code, name: (names && names.of(code)) || code, views}));
     rows.sort((a, b) => b.views - a.views || a.name.localeCompare(b.name, "en"));
     const unknown = data.total - rows.reduce((sum, row) => sum + row.views, 0);
     const allRows = unknown > 0 ? rows.concat({name: "Location unavailable", views: unknown}) : rows;
@@ -43,52 +59,83 @@
       li.append(label, value);
       return li;
     });
-    list.replaceChildren(...children);
+    list.textContent = "";
+    for (const child of children) list.appendChild(child);
     count.textContent = number.format(data.total);
     count.removeAttribute("data-message");
     breakdown.hidden = allRows.length === 0;
-    globe?.update();
+    if (globe) {
+      try { globe.update(); } catch { hideGlobe(); }
+    }
   }
 
-  async function edgeCountry() {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1500);
+  function showSnapshot(data) {
+    if (live || !validSummary(data)) return;
+    const captured = Date.parse(data.asOf);
+    if (!Number.isFinite(captured) || captured <= snapshotTime) return;
+    show(data);
+    snapshotTime = captured;
+    const utc = new Date(captured).toISOString().substring(0, 16).replace("T", " ");
+    asOf.textContent = "Last confirmed " + utc + " UTC";
+    asOf.hidden = false;
+  }
+
+  async function loadSnapshots() {
+    try { showSnapshot(JSON.parse(localStorage.getItem(cacheKey))); } catch {}
     try {
-      const response = await fetch(new URL("/cdn-cgi/trace", statsURL), {
-        credentials: "omit", redirect: "error",
-        cache: "no-store", signal: controller.signal
-      });
-      if (!response.ok) return null;
-      const country = (await response.text()).match(/^loc=([A-Z]{2})\r?$/m)?.[1];
-      return country && !["XX", "ZZ", "EU", "UN"].includes(country) ? country : null;
-    } catch {
-      return null;
+      const res = await fetch(snapshotURL);
+      if (res.ok) showSnapshot(await res.json());
+    } catch {}
+  }
+
+  async function readRemote(url, method, deadline, text) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), deadline);
+    try {
+      // The API already sets Cache-Control: no-store on responses.
+      const res = await fetch(url, {method, credentials: "omit", redirect: "error", signal: controller.signal});
+      if (!res.ok) throw new Error("Statistics request failed");
+      if (text) return await res.text();
+      const data = await res.json();
+      if (!validSummary(data)) throw new Error("Invalid statistics response");
+      return data;
     } finally {
-      clearTimeout(timeout);
+      clearTimeout(timer);
     }
   }
 
   async function recordView() {
+    const backup = loadSnapshots();
+    const visitURL = new URL(statsURL);
     try {
-      const country = await edgeCountry();
-      const visitURL = new URL(statsURL);
-      if (country) visitURL.searchParams.set("country", country);
-      const response = await fetch(visitURL, {
-        method: "POST", credentials: "omit", redirect: "error", cache: "no-store"
-      });
-      if (!response.ok) throw new Error("Unavailable");
-      show(await response.json());
+      const trace = await readRemote(new URL("/cdn-cgi/trace", statsURL), "GET", 1500, true);
+      const match = trace.match(/^loc=([A-Z]{2})\r?$/m);
+      if (match && !["XX", "ZZ", "EU", "UN"].includes(match[1])) visitURL.searchParams.set("country", match[1]);
+    } catch {}
+
+    let data;
+    try {
+      data = await readRemote(visitURL, "POST", 5000);
     } catch {
-      // A write may already have been committed. Read the latest total if possible.
+      // The write may already have happened. Only retry the read.
       try {
-        const response = await fetch(statsURL, {credentials: "omit", redirect: "error", cache: "no-store"});
-        if (!response.ok) throw new Error("Unavailable");
-        show(await response.json());
+        data = await readRemote(statsURL, "GET", 5000);
       } catch {
-        count.textContent = "Currently unavailable";
-        count.setAttribute("data-message", "");
+        await backup;
+        if (!snapshotTime) {
+          count.textContent = "Currently unavailable";
+          count.setAttribute("data-message", "");
+        }
+        return;
       }
     }
+    live = true;
+    show(data);
+    asOf.hidden = true;
+    try {
+      const saved = {total: data.total, countries: data.countries, asOf: new Date().toISOString()};
+      localStorage.setItem(cacheKey, JSON.stringify(saved));
+    } catch {}
   }
 
   const onVisible = () => {
@@ -180,7 +227,7 @@
       ctx.fill();
 
       for (const {code, views} of rows) {
-        if (!Object.hasOwn(data.centers, code)) continue;
+        if (!Object.prototype.hasOwnProperty.call(data.centers, code)) continue;
         const [x, y, z] = project(vector(...data.centers[code]));
         if (z <= 0) continue;
         const markerRadius = Math.min(5, 2.6 + Math.log10(views + 1));
@@ -219,14 +266,15 @@
     });
     const update = () => {
       if (!userRotated) {
-        const first = rows.find(({code}) => Object.hasOwn(data.centers, code));
+        const first = rows.find(({code}) => Object.prototype.hasOwnProperty.call(data.centers, code));
         if (first) [longitude, latitude] = data.centers[first.code];
       }
       draw();
     };
     canvas.dataset.ready = "";
     controls.hidden = false;
-    new ResizeObserver(draw).observe(canvas);
+    if (window.ResizeObserver) new ResizeObserver(draw).observe(canvas);
+    else window.addEventListener("resize", draw);
     update();
     return {update};
   }
@@ -234,8 +282,5 @@
   fetch(geographyURL).then(response => {
     if (!response.ok) throw new Error("Geography unavailable");
     return response.json();
-  }).then(data => { globe = createGlobe(data); }).catch(() => {
-    footer.querySelector(".visitor-world").hidden = true;
-    footer.querySelector(".visitor-credit").hidden = true;
-  });
+  }).then(data => { globe = createGlobe(data); }).catch(hideGlobe);
 })();
