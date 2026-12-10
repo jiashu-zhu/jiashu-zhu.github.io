@@ -21,7 +21,7 @@
   </style>
   <link rel="stylesheet" href="assets/visitors/globe.css?v=2">
   <script src="filters.js" defer></script>
-  <script src="assets/visitors/globe.js?v=2" data-visits-endpoint="https://jiashu-visitor-stats.skippinghawk6.chatgpt.site/api/pageviews" defer></script>
+  <script src="assets/visitors/globe.v3.js" data-visits-endpoint="https://jiashu-visitor-stats.skippinghawk6.chatgpt.site/api/pageviews" defer></script>
 </head>
 
 <body>
@@ -356,7 +356,7 @@
     <p>Coming soon.</p>
 
     <footer class="visitor-footer" aria-label="Visitor statistics">
-      <div class="visitor-world">
+      <div class="visitor-world" hidden>
         <canvas class="visitor-globe" width="180" height="180" role="img" aria-label="Globe showing page views by country or region"></canvas>
         <div class="visitor-controls" hidden>
           <button type="button" data-turn="-38" aria-label="Rotate globe west" title="Rotate west">‹</button>
@@ -365,14 +365,22 @@
       </div>
       <div class="visitor-stats">
         <p class="visitor-heading">Page views</p>
-        <p class="visitor-count" role="status" data-message>Unavailable</p>
-        <details class="visitor-breakdown" hidden>
+        <!-- Begin published visitor totals -->
+        <p class="visitor-count" role="status" data-total="15">15</p>
+        <small class="visitor-as-of">Last confirmed <time datetime="2026-12-10T10:28:20+00:00">2026-12-10 10:28 UTC</time></small>
+        <details class="visitor-breakdown">
           <summary>Views by country or region</summary>
-          <ul class="visitor-countries" aria-label="Page views by location"></ul>
+          <ul class="visitor-countries" aria-label="Page views by location">
+            <li data-country="US" data-views="8"><span>United States</span><span>8</span></li>
+            <li data-country="SG" data-views="4"><span>Singapore</span><span>4</span></li>
+            <li data-country="DE" data-views="1"><span>Germany</span><span>1</span></li>
+            <li data-country="NL" data-views="1"><span>Netherlands</span><span>1</span></li>
+            <li data-country="ZZ" data-views="1"><span>Location unavailable</span><span>1</span></li>
+          </ul>
         </details>
+        <!-- End published visitor totals -->
         <small class="visitor-credit">Map data from <a href="https://www.naturalearthdata.com/">Natural Earth</a></small>
       </div>
-      <noscript>JavaScript is required to display the visitor globe and page views.</noscript>
     </footer>
 
     <table width="100%" role="presentation">
