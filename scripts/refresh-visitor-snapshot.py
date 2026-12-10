@@ -1,48 +1,110 @@
-"""Publish a confirmed aggregate in the HTML and the compatibility JSON file."""
+"""Publish the historical and GoatCounter pageviews together as HTML and JSON."""
 import json
+import os
 import re
+import stat
+from collections import Counter
 from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
-from urllib.request import Request, urlopen
+from tempfile import mkstemp
 
-root = Path(__file__).resolve().parents[1]
-page = root / "index.html"
-html = page.read_text()
-endpoint = re.search(r'data-visits-endpoint="([^"]+)"', html).group(1)
-with urlopen(Request(endpoint, headers={"Accept": "application/json"}), timeout=12) as response:
-    summary = json.load(response)
+from goatcounter import api_reader, collect_homepage_counts
 
-total, countries = summary["total"], summary["countries"]
-if not (type(total) is int and total >= 0 and isinstance(countries, list)
-        and all(re.fullmatch(r"[A-Z]{2}", row["country"]) and
-                type(row["views"]) is int and row["views"] > 0 for row in countries)
-        and sum(row["views"] for row in countries) == total):
-    raise ValueError("Invalid visitor summary")
+ROOT = Path(__file__).resolve().parents[1]
+BEGIN = "        <!-- Begin published visitor totals -->\n"
+END = "        <!-- End published visitor totals -->"
 
-now = datetime.now(timezone.utc)
-snapshot = {"asOf": now.isoformat(timespec="seconds"), "total": total, "countries": countries}
-labels = json.loads((root / "scripts/region-names.json").read_text())
-lines = [
-    f'<p class="visitor-count" role="status" data-total="{total}">{total:,}</p>',
-    f'<small class="visitor-as-of">Last confirmed <time datetime="{snapshot["asOf"]}">'
-    f'{now:%Y-%m-%d %H:%M} UTC</time></small>',
-    '<details class="visitor-breakdown"' + ('>' if countries else ' hidden>'),
-    '  <summary>Views by country or region</summary>',
-    '  <ul class="visitor-countries" aria-label="Page views by location">',
-]
-for row in countries:
-    code, views = row["country"], row["views"]
-    label = escape(labels.get(code, code))
-    lines.append(f'    <li data-country="{code}" data-views="{views}"><span>{label}</span>'
-                 f'<span>{views:,}</span></li>')
-lines.extend(['  </ul>', '</details>'])
 
-begin = '        <!-- Begin published visitor totals -->\n'
-end = '        <!-- End published visitor totals -->'
-if html.count(begin) != 1 or html.count(end) != 1:
-    raise ValueError("Missing or ambiguous visitor section in index.html")
-start = html.index(begin) + len(begin)
-stop = html.index(end, start)
-page.write_text(html[:start] + ''.join('        ' + line + '\n' for line in lines) + html[stop:])
-(root / "assets/visitors/snapshot.json").write_text(json.dumps(snapshot, indent=2) + "\n")
+def country_counts(summary):
+    counts = Counter()
+    total = summary["total"]
+    countries = summary["countries"]
+    if type(total) is not int or total < 0 or not isinstance(countries, list):
+        raise ValueError("Invalid visitor summary")
+    for row in countries:
+        code, views = row["country"], row["views"]
+        if (not isinstance(code, str) or not re.fullmatch(r"[A-Z]{2}", code)
+                or code in counts or type(views) is not int or views <= 0):
+            raise ValueError("Invalid visitor country entry")
+        counts[code] = views
+    if sum(counts.values()) != total:
+        raise ValueError("Visitor country counts must add up to the total")
+    return counts
+
+
+def utc_time(value):
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Visitor timestamp must include a timezone")
+    return stamp.astimezone(timezone.utc)
+
+
+def render_html(html, snapshot, labels):
+    if html.count(BEGIN) != 1 or html.count(END) != 1:
+        raise ValueError("Missing or ambiguous visitor section in index.html")
+    start = html.index(BEGIN) + len(BEGIN)
+    stop = html.index(END, start)
+    now = utc_time(snapshot["asOf"])
+    total, countries = snapshot["total"], snapshot["countries"]
+    lines = [
+        f'<p class="visitor-count" role="status" data-total="{total}">{total:,}</p>',
+        f'<small class="visitor-as-of">Last confirmed <time datetime="{now.isoformat(timespec="seconds")}">'
+        f'{now:%Y-%m-%d %H:%M} UTC</time></small>',
+        '<details class="visitor-breakdown"' + ('>' if countries else ' hidden>'),
+        '  <summary>Views by country or region</summary>',
+        '  <ul class="visitor-countries" aria-label="Page views by location">',
+    ]
+    for row in countries:
+        code, views = row["country"], row["views"]
+        label = escape(labels.get(code, code))
+        lines.append(f'    <li data-country="{code}" data-views="{views}"><span>{label}</span>'
+                     f'<span>{views:,}</span></li>')
+    lines.extend(['  </ul>', '</details>'])
+    return html[:start] + ''.join('        ' + line + '\n' for line in lines) + html[stop:]
+
+
+def replace_file(path, content):
+    descriptor, name = mkstemp(dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        temporary.chmod(stat.S_IMODE(path.stat().st_mode))
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def refresh(root, get, now):
+    directory = root / "assets/visitors"
+    legacy = json.loads((directory / "legacy.json").read_text())
+    merged = country_counts(legacy)
+    start = utc_time(legacy["asOf"]).date()
+    merged.update(collect_homepage_counts(get, start, now))
+
+    path = directory / "snapshot.json"
+    previous = json.loads(path.read_text())
+    previous_counts = country_counts(previous)
+    if merged == previous_counts:
+        return False
+
+    sorted_counts = sorted(merged.items(), key=lambda item: (-item[1], item[0]))
+    snapshot = {
+        "asOf": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "total": sum(merged.values()),
+        "countries": [{"country": code, "views": views} for code, views in sorted_counts],
+    }
+    page = root / "index.html"
+    labels = json.loads((root / "scripts/region-names.json").read_text())
+    rendered = render_html(page.read_text(), snapshot, labels)
+    # Replacing the JSON last makes a partial local update repeatable on the next run.
+    replace_file(page, rendered)
+    replace_file(path, json.dumps(snapshot, indent=2) + "\n")
+    return True
+
+
+if __name__ == "__main__":
+    get = api_reader(os.getenv("GOATCOUNTER_SITE", "jiashu-zhu"), os.getenv("GOATCOUNTER_TOKEN"))
+    changed = refresh(ROOT, get, datetime.now(timezone.utc))
+    print("Updated visitor totals." if changed else "Visitor totals unchanged.")
