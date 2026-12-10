@@ -86,9 +86,11 @@
   async function refreshAfterVisit() {
     const start = performance.now();
     let first = null;
-    for (const offset of [0, 12000, 28000]) {
+    // The collector can accept a visit before its aggregate API includes it.
+    for (const offset of [0, 12000, 28000, 55000, 85000]) {
       const wait = start + offset - performance.now();
       if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+      if (offset > 0 && document.visibilityState !== "visible") return;
       const total = await readSummary();
       if (total !== null) {
         if (first !== null && total > first) return;
