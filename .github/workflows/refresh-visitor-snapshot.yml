@@ -1,0 +1,88 @@
+name: Refresh visitor snapshot
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: refresh-visitor-snapshot-main
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SNAPSHOT: assets/visitors/snapshot.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Read visitor totals
+        env:
+          GOATCOUNTER_TOKEN: ${{ secrets.GOATCOUNTER_TOKEN }}
+        run: |
+          : "${GOATCOUNTER_TOKEN:?Missing GOATCOUNTER_TOKEN repository secret}"
+          python3 scripts/refresh-visitor-snapshot.py
+
+      - name: Commit changed counts
+        id: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          counts='{total, countries: (.countries | map({country, views}) | sort_by(.country))}'
+          current=$(jq -ceS "$counts" "$SNAPSHOT")
+          if git cat-file -e "HEAD:$SNAPSHOT"; then
+            previous=$(git show "HEAD:$SNAPSHOT" | jq -ceS "$counts")
+            if [[ "$current" == "$previous" ]]; then
+              exit 0
+            fi
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- index.html "$SNAPSHOT"
+          git commit -m "Update visitor counts"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$attempt" != 3 ]]; then
+              git fetch --no-tags origin main
+              git rebase FETCH_HEAD
+            fi
+          done
+          exit 1
+
+      - name: Publish the snapshot to GitHub Pages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSHED: ${{ steps.publish.outputs.pushed }}
+        run: |
+          set -euo pipefail
+          if [[ "$PUSHED" != true ]]; then
+            # A previous run may have pushed successfully before requesting a build.
+            site="https://jiashu-zhu.github.io/$SNAPSHOT"
+            if curl -fsSL --max-time 20 --retry 1 "$site" -o "$RUNNER_TEMP/live-snapshot.json" &&
+                git show "HEAD:$SNAPSHOT" | cmp -s - "$RUNNER_TEMP/live-snapshot.json"; then
+              exit 0
+            fi
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/pages/builds?per_page=1" \
+              --jq '.[0] | [.commit, .status] | @tsv') || latest=""
+            read -r revision status <<< "$latest"
+            if [[ "$revision" == "$(git rev-parse HEAD)" ]]; then
+              case "$status" in queued|building|built) exit 0 ;; esac
+            fi
+          fi
+
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
