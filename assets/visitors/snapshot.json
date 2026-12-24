@@ -1,6 +1,6 @@
 {
-  "asOf": "2026-12-23T10:31:53+00:00",
-  "total": 145,
+  "asOf": "2026-12-24T23:38:48+00:00",
+  "total": 148,
   "countries": [
     {
       "country": "CN",
@@ -8,7 +8,7 @@
     },
     {
       "country": "US",
-      "views": 62
+      "views": 65
     },
     {
       "country": "SG",
